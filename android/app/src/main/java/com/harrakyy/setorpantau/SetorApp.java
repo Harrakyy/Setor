@@ -66,14 +66,22 @@ public class SetorApp extends Application {
             long time = n.optLong("time", System.currentTimeMillis());
             String id = SetorNotifier.notifId(n.optString("package"), time, text);
             if (!handled.add(id)) continue;
-            JSONObject conn = SetorNotifier.target(conns, amount, time);
+            JSONObject conn = SetorNotifier.target(conns, amount, time, new HashSet<>());
             if (conn == null) {
                 SetorNotifier.show(this, id, SetorNotifier.rupiah(amount) + " masuk",
                         conns.length() == 0 ? "DANA · tercatat di HP" : "DANA · di luar jalur usaha, disimpan di HP saja");
             } else if (conn.optString("url", "").isEmpty()) {
                 SetorNotifier.show(this, id, SetorNotifier.rupiah(amount) + " masuk", conn.optString("business", "Bisnis") + " · tercatat di HP");
             } else {
-                new Thread(() -> SetorNotifier.deliver(this, conn, id, amount, time, text)).start();
+                final JSONArray all = conns;
+                new Thread(() -> {
+                    // Belum cocok di sini → coba bisnis berikutnya yang jalur lamanya cocok (sama dengan syncAll di sync.js)
+                    Set<String> tried = new HashSet<>();
+                    for (JSONObject c = conn; c != null && !c.optString("url", "").isEmpty(); c = SetorNotifier.target(all, amount, time, tried)) {
+                        if (!SetorNotifier.unmatched(SetorNotifier.deliver(this, c, id, amount, time, text))) break;
+                        tried.add(SetorNotifier.keyOf(c));
+                    }
+                }).start();
             }
         }
         // shortcut: simpan id terakhir secukupnya (set tak berurutan), cukup karena cache plugin dikosongkan saat app dibuka

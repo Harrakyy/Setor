@@ -11,11 +11,16 @@ export const inBand = (amount, band) => !band || (amount % 1000 >= band.min && a
  * yang hanya dicatat di HP (mis. "Toko Bunga"). Urutan: jalur sekarang, lalu jalur lama yang masih berlaku
  * (tagihan lama dibuat sebelum rentang diubah), lalu web lama tanpa jalur, kalau tidak ada: null (Di HP saja).
  */
-export const targetConn = (t, conns) =>
-  conns.find((c) => c.band && inBand(t.amount, c.band)) ??
-  conns.find((c) => (c.prevBands ?? []).some((b) => b.until >= t.time && inBand(t.amount, b))) ??
-  conns.find((c) => !c.band && c.url) ??
-  null;
+export function targetConn(t, conns) {
+  // `tried` = bisnis yang sudah menjawab "belum cocok" (lihat syncAll), dilewati supaya dicoba ke kandidat berikutnya
+  const open = t.tried ? conns.filter((c) => !t.tried.includes(keyOf(c))) : conns;
+  return (
+    open.find((c) => c.band && inBand(t.amount, c.band)) ??
+    open.find((c) => (c.prevBands ?? []).some((b) => b.until >= t.time && inBand(t.amount, b))) ??
+    open.find((c) => !c.band && c.url) ??
+    null
+  );
+}
 
 export const keyOf = (c) => c.id ?? c.url;
 
@@ -32,6 +37,21 @@ export function withBand(c, band, now = Date.now()) {
 /** Rentang tabrakan dengan bisnis lain? Mengembalikan bisnis yang bentrok, atau null. */
 export const bandConflict = (band, conns, exceptKey) =>
   conns.find((c) => keyOf(c) !== exceptKey && c.band && band.min <= c.band.max && c.band.min <= band.max) ?? null;
+
+/**
+ * Rentang baru `band` menimpa bisnis lain: kecilkan bisnis itu ke sisi sisa yang lebih lebar (900–999 menimpa 500–999 → 500–899).
+ * Mengembalikan [[kunci, rentang baru], …], atau null kalau ada yang sisanya kurang dari 10 angka.
+ */
+export function trimClashes(band, conns, exceptKey) {
+  const out = [];
+  for (const c of conns) {
+    if (keyOf(c) === exceptKey || !c.band || band.min > c.band.max || c.band.min > band.max) continue;
+    const sides = [{ min: c.band.min, max: band.min - 1 }, { min: band.max + 1, max: c.band.max }].filter(validBand);
+    if (!sides.length) return null;
+    out.push([keyOf(c), sides.sort((a, b) => b.max - b.min - (a.max - a.min))[0]]);
+  }
+  return out;
+}
 
 /** Rentang bawaan bisnis baru: celah kosong terlebar di 001–999. null kalau sudah penuh. */
 export function freeRange(conns, exceptKey) {
@@ -99,6 +119,12 @@ export async function syncAll(list, conn, send, now = Date.now(), conns = [conn]
       // `label` dari web mana pun (Kosinyuk: "K3 · Budi"); `reservationCode` dari Atmosphere versi lama
       const { result, label, reservationCode } = res.data.data;
       const serverLabel = label ?? (reservationCode ? `Booking ${reservationCode}` : null);
+      const tried = [...(t.tried ?? []), keyOf(conn)];
+      if (/^(unmatched|NO_MATCH)$/i.test(result ?? "") && targetConn({ ...t, tried }, conns)?.url) {
+        // Belum cocok di sini, tapi masih ada bisnis lain yang jalur lamanya cocok (tagihan lama setelah rentang digeser): coba ke sana
+        out = out.map((x) => (x.id === t.id ? { ...x, tried, sync: undefined } : x));
+        continue;
+      }
       out = withSync(out, t.id, { state: "sent", result, label: serverLabel, to: conn.url, at: now }, serverLabel);
     } else if (res.status >= 400 && res.status < 500 && res.status !== 429) {
       // Ditolak permanen (data tidak valid): jangan dikirim berulang
@@ -127,8 +153,8 @@ export function mergeSynced(current, synced) {
   const byId = new Map(synced.map((t) => [t.id, t]));
   return current.map((t) => {
     const s = byId.get(t.id);
-    if (!s || s.sync === t.sync) return t;
-    return { ...t, sync: s.sync, label: t.label || s.label };
+    if (!s || (s.sync === t.sync && s.tried === t.tried)) return t;
+    return { ...t, sync: s.sync, tried: s.tried, label: t.label || s.label };
   });
 }
 
