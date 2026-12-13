@@ -178,3 +178,30 @@ test("fromHistory: riwayat dari web jadi transaksi terkirim yang tidak dobel", a
   assert.equal(h.label, "K3 · Budi");
   assert.equal([h].reduce(addTx, [{ ...h, note: "catatan lokal" }]).length, 1);
 });
+
+test("trimClashes: rentang baru menimpa bisnis lain → bisnis itu dikecilkan ke sisi yang lebih lebar", async () => {
+  const { trimClashes } = await import("./sync.js");
+  const kos = { id: "kos", band: { min: 500, max: 999 } };
+  const booth = { id: "booth", band: { min: 1, max: 99 } };
+  assert.deepEqual(trimClashes({ min: 900, max: 999 }, [kos, booth]), [["kos", { min: 500, max: 899 }]]);
+  assert.deepEqual(trimClashes({ min: 600, max: 649 }, [kos]), [["kos", { min: 650, max: 999 }]]);
+  assert.deepEqual(trimClashes({ min: 900, max: 999 }, [kos], "kos"), []); // bisnis yang sedang diubah sendiri
+  assert.equal(trimClashes({ min: 495, max: 995 }, [kos]), null); // sisanya < 10 angka
+});
+
+test("syncAll: belum cocok di bisnis baru → dicoba ke bisnis yang jalur lamanya cocok (45 hari)", async () => {
+  const { syncAll, targetConn, withBand } = await import("./sync.js");
+  const now = PAIRED + HOUR;
+  const kos = withBand({ id: "kos", url: "https://kosinyuk.id", token: "k", band: { min: 500, max: 999 }, pairedAt: PAIRED }, { min: 500, max: 899 }, PAIRED);
+  const cc = { id: "cc", url: "https://api.catatcuan.ai.id", token: "c", band: { min: 900, max: 999 }, pairedAt: PAIRED };
+  const conns = [cc, kos];
+  const list = [tx("lama", 5, { amount: 800950 })];
+  assert.equal(targetConn(list[0], conns), cc);
+  const first = await syncAll(list, cc, async () => ({ status: 200, data: { success: true, data: { result: "unmatched", label: null } } }), now, conns);
+  assert.deepEqual(first.list[0].tried, ["cc"]);
+  assert.equal(first.list[0].sync, undefined);
+  assert.equal(targetConn(first.list[0], conns), kos);
+  const second = await syncAll(first.list, kos, async () => ({ status: 200, data: { success: true, data: { result: "unmatched", label: null } } }), now, conns);
+  assert.equal(second.list[0].sync.state, "sent"); // tidak ada kandidat lagi: berhenti di "belum cocok"
+  assert.equal(second.list[0].sync.to, kos.url);
+});

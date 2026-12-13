@@ -51,7 +51,10 @@ Satu DANA bisa dipakai beberapa usaha. Supaya nominal dua usaha tidak pernah sam
 |---|---|
 | tab.booth | 001–099 |
 | Atmosphere | 100–499 |
-| Kosinyuk | 500–999 |
+| Kosinyuk | 500–899 |
+| CatatCuan | 900–999 |
+
+Rentang diatur pemilik di Setor (tab Usaha). Rentang baru yang menimpa bisnis lain → Setor menawarkan mengecilkan bisnis itu (rentang lamanya tetap dikenali 45 hari, §5).
 
 Web memilih kode unik supaya nominal akhir jatuh di jalurnya, dan mengirim `band` saat pairing. Setor hanya mengirim nominal yang masuk jalur usaha itu; nominal lain (misalnya transfer pribadi Rp50.000) tetap di HP saja. Web yang tidak mengirim `band` menerima semua nominal.
 
@@ -80,6 +83,7 @@ Setor menampilkan `items` di kotak Notifikasi dengan tombol `action` (hanya URL 
 - Validasi: bilangan bulat 1–999, `min ≤ max`, minimal 10 angka.
 - Hanya tagihan **baru** yang memakai rentang baru; tagihan lama tetap cocok dengan nominalnya.
 - Di Setor, rentang lama tetap dikirim ke bisnis yang sama selama 45 hari (`prevBands`), supaya pembayaran tagihan lama tidak nyasar.
+- Kalau angka itu sekarang milik bisnis lain dan bisnis itu menjawab `unmatched`, Setor mengirim nominal yang sama ke bisnis pemilik rentang lama (`notifId` sama). Jadi web wajib menjawab `unmatched` (bukan error) untuk nominal yang bukan tagihannya.
 - `404` = web lama dengan jalur tetap: Setor kembali ke rentang dari pairing.
 
 ## 6. Riwayat (pasang ulang / HP baru)

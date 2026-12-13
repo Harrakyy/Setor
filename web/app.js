@@ -5,7 +5,7 @@ import { Share } from "@capacitor/share";
 import { BarcodeScanner, BarcodeFormat } from "@capacitor-mlkit/barcode-scanning";
 import { NotificationsListener } from "capacitor-notifications-listener";
 import { parseNotification, addTx, updateTx, deleteTx, totals, filterTx, toCsv, wibDate, toBackup, fromBackup } from "../core.js";
-import { pendingTx, syncAll, mergeSynced, normalizeServerUrl, notifCopy, targetConn, perBusiness, parsePairQr, keyOf, withBand, bandConflict, freeRange, validBand, fromHistory } from "../sync.js";
+import { pendingTx, syncAll, mergeSynced, normalizeServerUrl, notifCopy, targetConn, perBusiness, parsePairQr, keyOf, withBand, bandConflict, trimClashes, freeRange, validBand, fromHistory } from "../sync.js";
 
 // Plugin lokal (android/.../SetorPlugin.java): notifikasi khusus Setor + cek kesehatan HP
 const SetorNative = registerPlugin("Setor");
@@ -140,19 +140,25 @@ async function syncNow() {
   if (syncing || !conns.some((c) => pendingTx(txs, c, conns).length)) return;
   syncing = true;
   try {
-    for (const c of [...conns]) {
-      if (!pendingTx(txs, c, conns).length) continue;
-      const { list, revoked } = await syncAll(txs, c, sendTo(c), Date.now(), conns);
-      const before = new Map(txs.map((t) => [t.id, t.sync]));
-      txs = mergeSynced(txs, list);
-      for (const t of txs) {
-        if (!t.sync || t.sync === before.get(t.id)) continue;
-        notify(t);
-        recordResult(t);
-      }
-      if (revoked) {
-        await removeConn(c, "Admin mencabut akses. Hubungkan ulang dari tab Usaha.");
-        toast(`Akses ke ${nameOf(c)} dicabut. Hubungkan ulang dari tab Usaha.`);
+    // Diulang: yang "belum cocok" di satu bisnis bisa pindah antri ke bisnis lain (jalur lama), mungkin yang sudah lewat
+    for (let pass = 0, rerouted = true; rerouted && pass <= conns.length; pass++) {
+      rerouted = false;
+      for (const c of [...conns]) {
+        if (!pendingTx(txs, c, conns).length) continue;
+        const { list, revoked } = await syncAll(txs, c, sendTo(c), Date.now(), conns);
+        const before = new Map(txs.map((t) => [t.id, t.sync]));
+        const triedBefore = new Map(txs.map((t) => [t.id, t.tried]));
+        rerouted ||= list.some((t) => t.tried !== triedBefore.get(t.id));
+        txs = mergeSynced(txs, list);
+        for (const t of txs) {
+          if (!t.sync || t.sync === before.get(t.id)) continue;
+          notify(t);
+          recordResult(t);
+        }
+        if (revoked) {
+          await removeConn(c, "Admin mencabut akses. Hubungkan ulang dari tab Usaha.");
+          toast(`Akses ke ${nameOf(c)} dicabut. Hubungkan ulang dari tab Usaha.`);
+        }
       }
     }
     await saveTxs();
@@ -200,8 +206,9 @@ function bandHint() {
   const b = sheetBand();
   const hint = $("bandHint");
   if (!validBand(b)) return (hint.textContent = "Isi angka 001–999, minimal 10 angka (misalnya 200 sampai 349).");
-  const clash = bandConflict(b, conns, editingBiz);
-  if (clash) return (hint.textContent = `⚠️ Bertabrakan dengan ${nameOf(clash)} (${bandText(clash.band)}).`);
+  const trims = trimClashes(b, conns, editingBiz);
+  if (!trims) return (hint.textContent = `⚠️ Menutupi hampir semua angka ${nameOf(bandConflict(b, conns, editingBiz))}. Pilih rentang lain.`);
+  if (trims.length) return (hint.textContent = `⚠️ Bertabrakan: ${trimText(trims)} saat disimpan.`);
   const width = b.max - b.min + 1;
   hint.textContent = `Muat ±${width} pembayaran menunggu sekaligus. Kode unik bisa sampai Rp${1000 - width}.`;
 }
@@ -222,13 +229,25 @@ function openPair(c, prefill) {
   $("pairSheet").showModal();
 }
 
-/** Validasi isi lembar; null kalau belum benar (pesan sudah ditampilkan). */
+/** Validasi isi lembar; null kalau belum benar (pesan sudah ditampilkan). Tabrakan: tawarkan kecilkan bisnis lain. */
 function readSheet() {
   const band = sheetBand();
   if (!validBand(band)) return toast("Rentang tidak valid: 001–999, minimal 10 angka."), null;
-  const clash = bandConflict(band, conns, editingBiz);
-  if (clash) return toast(`Rentang bertabrakan dengan ${nameOf(clash)}.`), null;
+  const trims = trimClashes(band, conns, editingBiz);
+  if (!trims) return toast(`Rentang menutupi hampir semua angka ${nameOf(bandConflict(band, conns, editingBiz))}. Pilih rentang lain.`), null;
+  if (trims.length && !confirm(`${trimText(trims)}? Tagihan lamanya tetap dikenali 45 hari.`)) return null;
   return { band, name: $("bizName").value.trim().slice(0, 40) };
+}
+
+const trimText = (trims) => trims.map(([k, b]) => `Kecilkan ${nameOf(conns.find((c) => keyOf(c) === k))} jadi ${bandText(b)}`).join(", ");
+
+/** Kecilkan bisnis yang ditimpa `band` (rentang lama tetap berlaku 45 hari lewat withBand). Teks perubahan, atau "" kalau tidak ada. */
+function applyTrims(band, exceptKey) {
+  const trims = trimClashes(band, conns, exceptKey) ?? [];
+  const text = trimText(trims);
+  const next = new Map(trims);
+  conns = conns.map((c) => (next.has(keyOf(c)) ? withBand(c, next.get(keyOf(c))) : c));
+  return text;
 }
 
 async function saveBiz() {
@@ -237,6 +256,7 @@ async function saveBiz() {
   const old = conns.find((c) => keyOf(c) === editingBiz);
   if (!old && !f.name) return toast("Isi nama bisnis.");
   const next = old ? { ...withBand(old, f.band), business: f.name || old.business } : { id: `biz-${Date.now()}`, business: f.name, band: f.band };
+  applyTrims(f.band, keyOf(next));
   conns = old ? conns.map((c) => (keyOf(c) === editingBiz ? next : c)) : [...conns, next];
   await saveConns();
   $("pairSheet").close();
@@ -298,6 +318,8 @@ async function pair() {
       pairedAt: Date.now(),
     };
     conns = [...conns.filter((x) => keyOf(x) !== keyOf(c) && x.url !== url), c];
+    // Web bisa memaksa jalurnya sendiri (CatatCuan 900–999): bisnis lain yang tertimpa dikecilkan
+    const trimmed = band ? applyTrims(band, keyOf(c)) : "";
     await saveConns();
     $("connCode").value = "";
     $("pairSheet").close();
@@ -308,7 +330,7 @@ async function pair() {
       kind: clash ? "act" : "ok",
       who: nameOf(c),
       title: "Terhubung",
-      detail: fixed ? `Web ini memakai jalur tetap ${bandText(band)}${clash ? `, bertabrakan dengan ${nameOf(clash)}: ubah rentang ${nameOf(clash)}` : ""}.` : `Jalur ${bandText(band)} dipakai ${nameOf(c)}.`,
+      detail: `${fixed ? `Web ini memakai jalur tetap ${bandText(band)}` : `Jalur ${bandText(band)} dipakai ${nameOf(c)}`}${trimmed ? `. ${trimmed} (tagihan lama tetap dikenali 45 hari)` : ""}${clash ? `, bertabrakan dengan ${nameOf(clash)}: ubah rentang ${nameOf(clash)}` : ""}.`,
     });
     toast(`Terhubung ke ${nameOf(c)}`);
     setTab("usaha");
@@ -581,15 +603,15 @@ function renderUsaha(groups) {
     const row = card.querySelector(".row");
     if (c.url) row.append(linkBtn("Buka dashboard", c.dashboard || c.url, "btn primary"));
     else row.append(button("Hubungkan ke web", "btn primary", () => openPair(c)));
-    row.append(button("Ubah rentang", "btn", () => openPair(c)));
+    row.append(button("Ubah", "btn", () => openPair(c)));
     if (failed) {
       row.append(button(`Kirim ulang ${failed} yang gagal`, "btn", async () => {
         txs = txs.map((t) => (t.sync?.state === "failed" && targetConn(t, conns) === c ? { ...t, sync: undefined } : t));
         await syncNow();
       }));
     }
-    row.append(button(c.url ? "Putuskan" : "Hapus", "btn danger", async () => {
-      if (!confirm(c.url ? `Putuskan HP ini dari ${nameOf(c)}? Pembayaran tidak lagi dikirim ke sana.` : `Hapus ${nameOf(c)}? Transaksinya tetap tersimpan.`)) return;
+    row.append(button("Hapus bisnis", "btn danger", async () => {
+      if (!confirm(`Hapus ${nameOf(c)}?${c.url ? " HP ini diputus dan pembayaran tidak lagi dikirim ke sana." : ""} Transaksinya tetap tersimpan.`)) return;
       await removeConn(c);
       render();
     }));

@@ -25,6 +25,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
 import java.util.Locale;
 import java.util.Scanner;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -65,12 +66,13 @@ final class SetorNotifier {
     /**
      * Sama dengan targetConn di sync.js: jalur sekarang, lalu jalur lama yang masih berlaku (prevBands, sampai `until`),
      * lalu web lama tanpa jalur, atau null (tetap di HP). Bisnis tanpa url = hanya dicatat di HP.
+     * `tried` = bisnis yang sudah menjawab "belum cocok", dilewati (sama dengan `tried` di sync.js).
      */
-    static JSONObject target(JSONArray conns, long amount, long time) {
+    static JSONObject target(JSONArray conns, long amount, long time, Set<String> tried) {
         JSONObject old = null, fallback = null;
         for (int i = 0; conns != null && i < conns.length(); i++) {
             JSONObject c = conns.optJSONObject(i);
-            if (c == null) continue;
+            if (c == null || tried.contains(keyOf(c))) continue;
             JSONObject band = c.optJSONObject("band");
             if (band != null && inBand(amount, band.optInt("min"), band.optInt("max"))) return c;
             JSONArray prev = c.optJSONArray("prevBands");
@@ -81,6 +83,14 @@ final class SetorNotifier {
             if (band == null && c.has("url") && fallback == null) fallback = c;
         }
         return old != null ? old : fallback;
+    }
+
+    static String keyOf(JSONObject c) {
+        return c.optString("id", c.optString("url", ""));
+    }
+
+    static boolean unmatched(String result) {
+        return "unmatched".equalsIgnoreCase(result) || "NO_MATCH".equals(result);
     }
 
     static String rupiah(long amount) {
@@ -135,8 +145,8 @@ final class SetorNotifier {
 
     // ---------- kirim ke web (dipanggil di thread latar) ----------
 
-    /** Kirim satu uang masuk ke web yang terhubung lalu perbarui notifikasinya. Gagal = dicoba lagi oleh app saat dibuka. */
-    static void deliver(Context ctx, JSONObject conn, String id, long amount, long time, String text) {
+    /** Kirim satu uang masuk ke web yang terhubung lalu perbarui notifikasinya. Gagal = dicoba lagi oleh app saat dibuka. Mengembalikan `result` dari web, atau "" kalau gagal. */
+    static String deliver(Context ctx, JSONObject conn, String id, long amount, long time, String text) {
         // Jalur sudah dipilih target() (termasuk jalur lama yang masih berlaku)
         String business = conn.optString("business", "web usaha");
         show(ctx, id, rupiah(amount) + " masuk", "DANA · mengirim ke " + business + "…");
@@ -155,7 +165,7 @@ final class SetorNotifier {
             int status = c.getResponseCode();
             if (status < 200 || status >= 300) {
                 show(ctx, id, rupiah(amount) + " masuk", status == 401 ? "Akses ke web dicabut · buka Setor" : "Belum terkirim · buka Setor untuk kirim ulang");
-                return;
+                return "";
             }
             String raw;
             try (Scanner s = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
@@ -176,8 +186,10 @@ final class SetorNotifier {
             } else {
                 show(ctx, id, rupiah(amount) + " masuk", "Belum cocok dengan tagihan · cek di " + business);
             }
+            return result;
         } catch (Exception e) {
             show(ctx, id, rupiah(amount) + " masuk", "Offline · dikirim saat Setor dibuka");
+            return "";
         }
     }
 }
