@@ -37,6 +37,8 @@ final class SetorNotifier {
     // Sama dengan AMOUNT_RE di core.js
     private static final Pattern AMOUNT = Pattern.compile("Rp\\s?([\\d.]+)(?:,\\d{1,2})?\\s+diterima", Pattern.CASE_INSENSITIVE);
 
+    static final String ULANGI = "ulangi";
+
     private SetorNotifier() {}
 
     // ---------- logika murni (dites di SetorNotifierTest) ----------
@@ -93,6 +95,11 @@ final class SetorNotifier {
         return "unmatched".equalsIgnoreCase(result) || "NO_MATCH".equals(result);
     }
 
+    /** Sama dengan Protokol Setor §2: 5xx dan 429 dicoba lagi, 4xx lain tidak. */
+    static boolean bolehUlang(int status) {
+        return status >= 500 || status == 429;
+    }
+
     static String rupiah(long amount) {
         return "Rp" + NumberFormat.getIntegerInstance(new Locale("id", "ID")).format(amount);
     }
@@ -145,7 +152,7 @@ final class SetorNotifier {
 
     // ---------- kirim ke web (dipanggil di thread latar) ----------
 
-    /** Kirim satu uang masuk ke web yang terhubung lalu perbarui notifikasinya. Gagal = dicoba lagi oleh app saat dibuka. Mengembalikan `result` dari web, atau "" kalau gagal. */
+    /** Kirim satu uang masuk ke web yang terhubung lalu perbarui notifikasinya. Mengembalikan `result` dari web, ULANGI kalau sinyal/server bermasalah (dicoba lagi SetorDetak atau saat app dibuka), atau "" kalau ditolak. */
     static String deliver(Context ctx, JSONObject conn, String id, long amount, long time, String text) {
         // Jalur sudah dipilih target() (termasuk jalur lama yang masih berlaku)
         String business = conn.optString("business", "web usaha");
@@ -164,8 +171,9 @@ final class SetorNotifier {
             }
             int status = c.getResponseCode();
             if (status < 200 || status >= 300) {
-                show(ctx, id, rupiah(amount) + " masuk", status == 401 ? "Akses ke web dicabut · buka Setor" : "Belum terkirim · buka Setor untuk kirim ulang");
-                return "";
+                boolean ulangi = bolehUlang(status);
+                show(ctx, id, rupiah(amount) + " masuk", status == 401 ? "Akses ke web dicabut · buka Setor" : ulangi ? "Belum terkirim · dicoba lagi otomatis" : "Belum terkirim · buka Setor untuk kirim ulang");
+                return ulangi ? ULANGI : "";
             }
             String raw;
             try (Scanner s = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
@@ -188,8 +196,32 @@ final class SetorNotifier {
             }
             return result;
         } catch (Exception e) {
-            show(ctx, id, rupiah(amount) + " masuk", "Offline · dikirim saat Setor dibuka");
-            return "";
+            show(ctx, id, rupiah(amount) + " masuk", "Offline · dicoba lagi otomatis");
+            return ULANGI;
+        }
+    }
+
+    /** Heartbeat §4 ke semua web yang terhubung. Isi balasannya hanya dipakai app saat terbuka. */
+    static void kabari(JSONArray conns) {
+        for (int i = 0; i < conns.length(); i++) {
+            JSONObject conn = conns.optJSONObject(i);
+            if (conn == null || conn.optString("url", "").isEmpty()) continue;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(conn.getString("url") + "/api/devices/summary").openConnection();
+                c.setRequestMethod("POST");
+                c.setConnectTimeout(4000); // Android memberi receiver sekitar 10 detik
+                c.setReadTimeout(4000);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setRequestProperty("Authorization", "Bearer " + conn.getString("token"));
+                try (OutputStream os = c.getOutputStream()) {
+                    os.write("{}".getBytes(StandardCharsets.UTF_8));
+                }
+                c.getResponseCode();
+                c.disconnect();
+            } catch (Exception ignored) {
+                // offline: kabar berikutnya 10 menit lagi
+            }
         }
     }
 }
