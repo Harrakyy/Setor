@@ -1,6 +1,7 @@
 // Skenario E2E Setor di emulator: notif sungguhan dikirim ke Android, lalu dicek tercatat di aplikasi.
 import { execSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 
 const APP = "com.harrakyy.setorpantau";
 const adb = (cmd) => execSync(`adb ${cmd}`, { encoding: "utf8" });
@@ -125,6 +126,31 @@ try {
   check(/Setor-.*\.csv/.test(cache), "File CSV ekspor dibuat", cache);
   const focus = adb("shell dumpsys window").split("\n").filter((l) => /mCurrentFocus|mFocusedApp/.test(l)).join(" | ");
   check(/chooser|intentresolver|ResolverActivity|ChooserActivity/i.test(focus), "Lembar Bagikan Android terbuka untuk CSV", focus);
+
+  // 7. App tertutup: detak menghubungi web, dan uang masuk yang gagal terkirim dicoba lagi.
+  // Server TCP polos: sambungan HTTPS pasti gagal (seperti sinyal putus), tapi tiap percobaannya terhitung.
+  let sambungan = 0;
+  const web = createServer((s) => { sambungan++; s.on("error", () => {}); s.destroy(); }).listen(8787);
+  await evaluate(`Capacitor.Plugins.Preferences.set({ key: "setorpantau.conns", value: JSON.stringify([{ id: "uji", url: "https://10.0.2.2:8787", token: "t", business: "Uji", band: { min: 900, max: 999 } }]) })`);
+  adb("shell input keyevent KEYCODE_BACK");
+  adb("shell input keyevent KEYCODE_HOME");
+  await sleep(2000);
+  adb(`shell am kill ${APP}`);
+  await sleep(2000);
+  check(adb("shell dumpsys alarm").includes(`${APP}/.SetorDetak`), "Detak terjadwal walau app tertutup");
+  adb("root"); // receiver tidak terbuka untuk app lain; emulator boleh lewat root
+  await sleep(3000);
+  adb("wait-for-device");
+  const detak = async () => { const n = sambungan; adb(`shell am broadcast -n ${APP}/.SetorDetak`); await sleep(9000); return sambungan - n; };
+  const kosong = await detak();
+  check(kosong >= 1, "Detak menghubungi web saat app tertutup", String(kosong));
+  let n = sambungan;
+  postNotif("bayar4", "Pembayaran Masuk", "Rp98.950 diterima DANA Bisnis.");
+  await sleep(6000);
+  check(sambungan > n, "App tertutup: uang masuk langsung dikirim ke web", String(sambungan - n));
+  const ulang1 = await detak(), ulang2 = await detak();
+  check(ulang1 > kosong && ulang2 > kosong, "Uang masuk yang gagal terkirim dicoba lagi tiap detak", JSON.stringify({ kosong, ulang1, ulang2 }));
+  web.close();
 } catch (err) {
   check(false, "Skenario berhenti karena error", String(err?.stack || err));
 }

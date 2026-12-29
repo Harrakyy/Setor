@@ -22,6 +22,7 @@ public class SetorApp extends Application {
     private static final String CONNS_KEY = "setorpantau.conns"; // ditulis app.js
     private static final String CONN_KEY_OLD = "setorpantau.conn"; // versi satu usaha, sebelum app dibuka & dimigrasi
     private static final String HANDLED = "setor.native.handled";
+    private static final String ULANG = "ulang"; // id uang masuk yang gagal terkirim karena sinyal/server
     private static final int HANDLED_MAX = 200;
 
     // SharedPreferences hanya menyimpan referensi lemah ke listener, jadi simpan sebagai field
@@ -36,6 +37,54 @@ public class SetorApp extends Application {
             if (CACHE_KEY.equals(key)) handleCache(p);
         };
         prefs.registerOnSharedPreferenceChangeListener(listener);
+        SetorDetak.jadwalkan(this);
+    }
+
+    /** Dipanggil SetorDetak di thread utama. `selesai` wajib dipanggil sekali supaya Android boleh menidurkan proses lagi. */
+    void detak(Runnable selesai) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE), own = getSharedPreferences(HANDLED, MODE_PRIVATE);
+        Set<String> ulang = ambilUlang();
+        if (!ulang.isEmpty()) {
+            // Lupakan bahwa id ini sudah ditangani, lalu proses cache lagi. Kalau app sempat dibuka, cache kosong dan JS yang mengirimnya.
+            Set<String> handled = new HashSet<>(own.getStringSet("ids", new HashSet<>()));
+            handled.removeAll(ulang);
+            own.edit().putStringSet("ids", handled).commit();
+            handleCache(prefs);
+        }
+        JSONArray conns = bacaConns(prefs);
+        new Thread(() -> {
+            try {
+                SetorNotifier.kabari(conns);
+            } finally {
+                selesai.run();
+            }
+        }).start();
+    }
+
+    private synchronized Set<String> ambilUlang() {
+        SharedPreferences own = getSharedPreferences(HANDLED, MODE_PRIVATE);
+        Set<String> ids = new HashSet<>(own.getStringSet(ULANG, new HashSet<>()));
+        if (!ids.isEmpty()) own.edit().remove(ULANG).commit();
+        return ids;
+    }
+
+    private synchronized void tandaiUlang(String id) {
+        SharedPreferences own = getSharedPreferences(HANDLED, MODE_PRIVATE);
+        Set<String> ids = new HashSet<>(own.getStringSet(ULANG, new HashSet<>()));
+        ids.add(id);
+        own.edit().putStringSet(ULANG, ids).commit();
+    }
+
+    private static JSONArray bacaConns(SharedPreferences prefs) {
+        JSONArray conns = new JSONArray();
+        try {
+            String c = prefs.getString(CONNS_KEY, null);
+            String old = prefs.getString(CONN_KEY_OLD, null);
+            if (c != null) conns = new JSONArray(c);
+            else if (old != null) conns.put(new JSONObject(old));
+        } catch (Exception ignored) {
+        }
+        return conns;
     }
 
     private void handleCache(SharedPreferences prefs) {
@@ -49,14 +98,7 @@ public class SetorApp extends Application {
         }
         SharedPreferences own = getSharedPreferences(HANDLED, MODE_PRIVATE);
         Set<String> handled = new HashSet<>(own.getStringSet("ids", new HashSet<>()));
-        JSONArray conns = new JSONArray();
-        try {
-            String c = prefs.getString(CONNS_KEY, null);
-            String old = prefs.getString(CONN_KEY_OLD, null);
-            if (c != null) conns = new JSONArray(c);
-            else if (old != null) conns.put(new JSONObject(old));
-        } catch (Exception ignored) {
-        }
+        JSONArray conns = bacaConns(prefs);
         for (int i = 0; i < cached.length(); i++) {
             JSONObject n = cached.optJSONObject(i);
             if (n == null) continue;
@@ -78,7 +120,9 @@ public class SetorApp extends Application {
                     // Belum cocok di sini → coba bisnis berikutnya yang jalur lamanya cocok (sama dengan syncAll di sync.js)
                     Set<String> tried = new HashSet<>();
                     for (JSONObject c = conn; c != null && !c.optString("url", "").isEmpty(); c = SetorNotifier.target(all, amount, time, tried)) {
-                        if (!SetorNotifier.unmatched(SetorNotifier.deliver(this, c, id, amount, time, text))) break;
+                        String hasil = SetorNotifier.deliver(this, c, id, amount, time, text);
+                        if (SetorNotifier.ULANGI.equals(hasil)) tandaiUlang(id);
+                        if (!SetorNotifier.unmatched(hasil)) break;
                         tried.add(SetorNotifier.keyOf(c));
                     }
                 }).start();

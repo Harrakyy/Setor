@@ -62,7 +62,7 @@ Satu HP bisa terhubung ke beberapa usaha sekaligus; setiap uang masuk dikirim ke
 
 ## 4. Ringkasan & pengingat (opsional)
 
-`POST {web}/api/devices/summary` dengan header Bearer, body `{}`. Dipanggil saat Setor dibuka dan tiap 10 menit selama terbuka; sekaligus menjadi heartbeat (web mencatat `lastSeenAt`).
+`POST {web}/api/devices/summary` dengan header Bearer, body `{}`. Dipanggil saat Setor dibuka dan kira-kira tiap 10 menit, juga saat app tertutup (Android bisa menundanya kalau HP lama tidak disentuh); sekaligus menjadi heartbeat (web mencatat `lastSeenAt`).
 
 ```json
 {

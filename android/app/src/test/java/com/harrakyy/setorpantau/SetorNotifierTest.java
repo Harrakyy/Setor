@@ -34,6 +34,14 @@ public class SetorNotifierTest {
     }
 
     @Test
+    public void bolehUlang_samaDenganProtokol() {
+        assertTrue(SetorNotifier.bolehUlang(502));
+        assertTrue(SetorNotifier.bolehUlang(429));
+        assertFalse(SetorNotifier.bolehUlang(401));
+        assertFalse(SetorNotifier.bolehUlang(400));
+    }
+
+    @Test
     public void rupiah_titikRibuan() {
         assertEquals("Rp799.873", SetorNotifier.rupiah(799873));
     }
