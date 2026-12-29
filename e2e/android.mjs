@@ -138,18 +138,15 @@ try {
   adb(`shell am kill ${APP}`);
   await sleep(2000);
   check(adb("shell dumpsys alarm").includes(`${APP}/.SetorDetak`), "Detak terjadwal walau app tertutup");
+  postNotif("bayar4", "Pembayaran Masuk", "Rp98.950 diterima DANA Bisnis."); // sebelum root: notif dari root tidak dianggap DANA
+  await sleep(6000);
+  check(sambungan === 1, "App tertutup: uang masuk langsung dikirim ke web", String(sambungan));
   adb("root"); // receiver tidak terbuka untuk app lain; emulator boleh lewat root
   await sleep(3000);
   adb("wait-for-device");
   const detak = async () => { const n = sambungan; adb(`shell am broadcast -n ${APP}/.SetorDetak`); await sleep(9000); return sambungan - n; };
-  const kosong = await detak();
-  check(kosong >= 1, "Detak menghubungi web saat app tertutup", String(kosong));
-  let n = sambungan;
-  postNotif("bayar4", "Pembayaran Masuk", "Rp98.950 diterima DANA Bisnis.");
-  await sleep(6000);
-  check(sambungan > n, "App tertutup: uang masuk langsung dikirim ke web", String(sambungan - n));
-  const ulang1 = await detak(), ulang2 = await detak();
-  check(ulang1 > kosong && ulang2 > kosong, "Uang masuk yang gagal terkirim dicoba lagi tiap detak", JSON.stringify({ kosong, ulang1, ulang2 }));
+  const detak1 = await detak(), detak2 = await detak(); // tiap detak = 1 kabar + 1 kirim ulang
+  check(detak1 === 2 && detak2 === 2, "Tiap detak: memberi kabar dan mengirim ulang uang masuk yang gagal", JSON.stringify({ detak1, detak2 }));
   web.close();
 } catch (err) {
   check(false, "Skenario berhenti karena error", String(err?.stack || err));
