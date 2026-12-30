@@ -52,11 +52,13 @@ Satu DANA bisa dipakai beberapa usaha. Supaya nominal dua usaha tidak pernah sam
 | tab.booth | 001–099 |
 | Atmosphere | 100–499 |
 | Kosinyuk | 500–899 |
-| CatatCuan | 900–999 |
+| CatatCuan | 000 (harga pas, tanpa kode unik) |
 
 Rentang diatur pemilik di Setor (tab Usaha). Rentang baru yang menimpa bisnis lain → Setor menawarkan mengecilkan bisnis itu (rentang lamanya tetap dikenali 45 hari, §5).
 
 Web memilih kode unik supaya nominal akhir jatuh di jalurnya, dan mengirim `band` saat pairing. Setor hanya mengirim nominal yang masuk jalur usaha itu; nominal lain (misalnya transfer pribadi Rp50.000) tetap di HP saja. Web yang tidak mengirim `band` menerima semua nominal.
+
+Web tanpa kode unik (harga bulat ribuan) membalas `{ "min": 0, "max": 0 }`: ia menerima semua nominal bulat ribuan, termasuk transfer pribadi, dan harus mengenali pembayarnya sendiri (CatatCuan memakai waktu bayar). Rentang ini hanya bisa ditetapkan web, tidak bisa dipilih di Setor, dan hanya untuk satu usaha.
 
 Satu HP bisa terhubung ke beberapa usaha sekaligus; setiap uang masuk dikirim ke satu usaha saja menurut jalurnya (yang `band`-nya cocok, kalau tidak ada: web tanpa `band`).
 
